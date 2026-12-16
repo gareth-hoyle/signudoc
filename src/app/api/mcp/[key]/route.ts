@@ -9,6 +9,7 @@ import {
   buildRateLimitKey,
 } from "@/lib/security/route-controls";
 import { getClientIpAddress } from "@/lib/security/request";
+import { getEnv } from "@/lib/utils/env";
 
 // The MCP connector. Off unless SIGNUDOC_MCP_KEY and SIGNUDOC_MCP_USER_EMAIL
 // are set; see docs/mcp.md.
@@ -98,7 +99,7 @@ export async function POST(request: Request, context: McpRouteContext) {
 
   const ipAddress = getClientIpAddress(request.headers);
   const mcpContext = {
-    appUrl: process.env.APP_URL,
+    appUrl: getEnv().appUrl ?? undefined,
     database,
     ipAddress,
     sender,
