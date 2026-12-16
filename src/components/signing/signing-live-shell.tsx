@@ -522,6 +522,11 @@ export function SigningLiveShell({
     useState<SignatureModalState | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [textValues, setTextValues] = useState<Record<string, string>>({});
+  // On a touchscreen a text box drawn at the document's scale can be a few
+  // pixels tall: too small to tap, and the phone zooms in when it gets focus.
+  // There the box opens a full-size entry dialog instead.
+  const isTouchScreen = useTouchScreen();
+  const [textEntryFieldId, setTextEntryFieldId] = useState<string | null>(null);
   const [drawnSignatureVersion, setDrawnSignatureVersion] = useState(0);
   const [zoomLevel, setZoomLevel] = useState(DEFAULT_DOCUMENT_ZOOM_LEVEL);
   const [localDateLabel] = useState(() =>
@@ -579,6 +584,11 @@ export function SigningLiveShell({
     hasInvalidNumber(field, textValues),
   ).length;
   const canFinish = remainingFields === 0 && invalidNumberCount === 0;
+  const textEntryField = textEntryFieldId
+    ? (record.currentSignerFields.find(
+        (field) => field.id === textEntryFieldId,
+      ) ?? null)
+    : null;
   const requiredFieldCount = countAnswerableFields(
     record.currentSignerFields,
     (field) => field.required,
@@ -1018,6 +1028,11 @@ export function SigningLiveShell({
                                   [field.id]: value,
                                 }));
                               }}
+                              onTextEntryClick={
+                                isTouchScreen
+                                  ? () => setTextEntryFieldId(field.id)
+                                  : undefined
+                              }
                               signatureEntry={signatureValues[field.id]}
                               textValue={textValues[field.id] ?? ""}
                             />
@@ -1184,6 +1199,22 @@ export function SigningLiveShell({
           }
           signatureMode={signatureModal.mode}
           signerName={record.signer.name}
+        />
+      ) : null}
+
+      {textEntryField ? (
+        <TextEntryDialog
+          field={textEntryField}
+          isInvalid={hasInvalidNumber(textEntryField, textValues)}
+          onChange={(value) => {
+            setSubmitError(null);
+            setTextValues((current) => ({
+              ...current,
+              [textEntryField.id]: value,
+            }));
+          }}
+          onClose={() => setTextEntryFieldId(null)}
+          value={textValues[textEntryField.id] ?? ""}
         />
       ) : null}
 
@@ -1475,6 +1506,7 @@ function CurrentSignerField({
   onCheckboxChange,
   onSignatureClick,
   onTextChange,
+  onTextEntryClick,
   signatureEntry,
   signerName,
   textValue,
@@ -1487,6 +1519,11 @@ function CurrentSignerField({
   onCheckboxChange: (checked: boolean) => void;
   onSignatureClick: () => void;
   onTextChange: (value: string) => void;
+  /**
+   * Set on touchscreens: a text or number box then opens the entry dialog
+   * instead of taking typing where it sits on the page.
+   */
+  onTextEntryClick?: () => void;
   signatureEntry?: SignatureEntry;
   /** What a name field shows: the name the sender gave this signer. */
   signerName: string;
@@ -1562,6 +1599,38 @@ function CurrentSignerField({
           </p>
         ) : null}
       </div>
+    );
+  }
+
+  if ((field.type === "text" || field.type === "number") && onTextEntryClick) {
+    const hasValue = textValue.trim().length > 0;
+
+    return (
+      <button
+        aria-label={getFieldLabel(field)}
+        className={`absolute z-2 overflow-hidden rounded-[0.375rem] border-2 text-left text-(--fg) ${
+          isInvalid
+            ? "border-(--danger) bg-(--danger-soft)"
+            : "border-(--accent) bg-[rgb(var(--accent-rgb)/0.07)]"
+        }`}
+        data-signing-field="true"
+        id={`signing-field-${field.id}`}
+        onClick={onTextEntryClick}
+        style={frame}
+        type="button"
+      >
+        <span className="pointer-events-none flex h-full w-full items-center overflow-hidden px-1">
+          {hasValue && showInlineValue ? (
+            <span className="block max-w-full truncate text-[12px] font-semibold">
+              {textValue}
+            </span>
+          ) : showInlineLabel ? (
+            <span className="block max-w-full truncate text-xs font-bold text-(--accent-ink)">
+              {getFieldLabel(field)}
+            </span>
+          ) : null}
+        </span>
+      </button>
     );
   }
 
@@ -2174,6 +2243,96 @@ function SignatureDrawCanvas({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** True on a device whose main pointer is a finger. */
+function useTouchScreen() {
+  const [isTouchScreen, setIsTouchScreen] = useState(false);
+
+  useEffect(() => {
+    const query = window.matchMedia("(pointer: coarse)");
+    const update = () => setIsTouchScreen(query.matches);
+
+    update();
+    query.addEventListener("change", update);
+
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  return isTouchScreen;
+}
+
+/**
+ * Full-size entry for a text or number field. The value is saved as it is
+ * typed, so closing the dialog any way keeps what was entered.
+ */
+function TextEntryDialog({
+  field,
+  isInvalid,
+  onChange,
+  onClose,
+  value,
+}: {
+  field: SigningCurrentField;
+  isInvalid: boolean;
+  onChange: (value: string) => void;
+  onClose: () => void;
+  value: string;
+}) {
+  const label = getFieldLabel(field);
+  const isNumber = field.type === "number";
+
+  return (
+    <DialogFrame
+      description={
+        field.required
+          ? "This field is required."
+          : "This field is optional. You can leave it empty."
+      }
+      onClose={onClose}
+      title={label}
+    >
+      <form
+        className="space-y-5"
+        onSubmit={(event) => {
+          event.preventDefault();
+
+          if (!isInvalid) {
+            onClose();
+          }
+        }}
+      >
+        <label className="grid gap-1.5">
+          <span className="text-[0.8125rem] font-semibold text-(--secondary)">
+            {label}
+          </span>
+          <input
+            aria-invalid={isInvalid ? true : undefined}
+            autoComplete="off"
+            autoFocus
+            // 16px stops phones zooming the page in when the box gets focus.
+            className="field-input text-base"
+            enterKeyHint="done"
+            id={`text-entry-${field.id}`}
+            inputMode={isNumber ? "decimal" : undefined}
+            name={`text-entry-${field.id}`}
+            onChange={(event) => onChange(event.target.value)}
+            value={value}
+          />
+        </label>
+        {isInvalid ? (
+          <p className="text-sm font-semibold text-(--danger)">
+            {NUMBER_ENTRY_MESSAGE}
+          </p>
+        ) : null}
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <ShellButton disabled={isInvalid} type="submit">
+            Done
+          </ShellButton>
+        </div>
+      </form>
+    </DialogFrame>
   );
 }
 
